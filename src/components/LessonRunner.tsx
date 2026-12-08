@@ -11,6 +11,7 @@ import {
   Mic,
   Turtle,
   Sparkles,
+  Square,
 } from 'lucide-react';
 import type { Module, Word, LessonProgress } from '@/lib/supabase';
 import { supabase, LESSON_STEPS } from '@/lib/supabase';
@@ -626,6 +627,35 @@ function speakSentenceSlowOrNormal(text: string, rate: number = 0.92) {
   window.speechSynthesis.speak(utterance);
 }
 
+// Calcula semelhança entre duas palavras (tolera pequenas variações de sotaque infantil/transcrição)
+function isWordCloseEnough(spokenWord: string, targetWord: string): boolean {
+  if (!spokenWord || !targetWord) return false;
+  if (spokenWord === targetWord) return true;
+  if (targetWord.length >= 3 && (spokenWord.includes(targetWord) || targetWord.includes(spokenWord))) {
+    return true;
+  }
+
+  const a = spokenWord;
+  const b = targetWord;
+  const matrix: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 0; j <= b.length; j++) matrix[0][j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      matrix[i][j] = Math.min(
+        matrix[i - 1][j] + 1,
+        matrix[i][j - 1] + 1,
+        matrix[i - 1][j - 1] + cost
+      );
+    }
+  }
+
+  const distance = matrix[a.length][b.length];
+  const maxAllowedDiff = targetWord.length <= 2 ? 0 : targetWord.length <= 5 ? 1 : 2;
+  return distance <= maxAllowedDiff;
+}
+
 function evaluateSpeechSimilarity(spoken: string, target: string, keyword: string, attempts: number) {
   const normalize = (str: string) =>
     str
@@ -644,18 +674,19 @@ function evaluateSpeechSimilarity(spoken: string, target: string, keyword: strin
   }
 
   const matchedWords = targetWords.filter((tw) =>
-    spokenWords.some((sw) => sw === tw || (tw.length > 3 && sw.includes(tw)))
+    spokenWords.some((sw) => isWordCloseEnough(sw, tw))
   );
 
   const ratio = targetWords.length > 0 ? matchedWords.length / targetWords.length : 0;
-  const saidKeyword = spokenWords.some(
-    (sw) => sw === cleanKeyword || (cleanKeyword.length > 2 && sw.includes(cleanKeyword))
-  );
+  const saidKeyword = spokenWords.some((sw) => isWordCloseEnough(sw, cleanKeyword));
 
+  // Critério equilibrado para crianças:
+  // - 1ª tentativa: acertou a palavra-chave OU >= 50% da frase
+  // - 2ª+ tentativa: acertou a palavra-chave OU >= 35% da frase
   const passed =
-    attempts >= 2
-      ? ratio >= 0.5 || saidKeyword
-      : (ratio >= 0.7 && saidKeyword) || ratio >= 0.85;
+    attempts >= 1
+      ? saidKeyword || ratio >= 0.35
+      : saidKeyword || ratio >= 0.5;
 
   return { passed, ratio, matchedWords };
 }
@@ -665,6 +696,7 @@ type LessonRunnerProps = {
   lessonDay: number;
   profileId: string;
   profileName: string;
+  isAdmin?: boolean;
   existingProgress: LessonProgress | null;
   onBack: () => void;
   onComplete: () => void;
@@ -675,12 +707,14 @@ type LessonRunnerProps = {
 const STEP_DURATION = 15 * 60;
 const PARENT_PIN = '1234';
 const LESSON_BONUS = 20;
+const SILENCE_TIMEOUT_MS = 2300; // Espera 2,3s de silêncio após a última palavra antes de encerrar
 
 export default function LessonRunner({
   module,
   lessonDay,
   profileId,
   profileName,
+  isAdmin = false,
   existingProgress,
   onBack,
   onComplete,
@@ -700,6 +734,11 @@ export default function LessonRunner({
   const [lessonComplete, setLessonComplete] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isMountedRef = useRef(true);
+  const progressRecordRef = useRef<LessonProgress | null>(existingProgress);
+
+  useEffect(() => {
+    progressRecordRef.current = existingProgress;
+  }, [existingProgress]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -786,11 +825,12 @@ export default function LessonRunner({
 
   const saveProgress = useCallback(
     async (step: number, status: 'in_progress' | 'completed' = 'in_progress') => {
-      if (existingProgress?.id) {
+      const currentProgressRecord = progressRecordRef.current;
+      if (currentProgressRecord?.id) {
         await supabase
           .from('lesson_progress')
           .update({ current_step: step, status })
-          .eq('id', existingProgress.id);
+          .eq('id', currentProgressRecord.id);
       } else {
         const { data } = await supabase
           .from('lesson_progress')
@@ -806,10 +846,12 @@ export default function LessonRunner({
           )
           .select('*')
           .single();
-        if (data) existingProgress = data as LessonProgress;
+        if (data) {
+          progressRecordRef.current = data as LessonProgress;
+        }
       }
     },
-    [existingProgress, profileId, module.id, lessonDay]
+    [profileId, module.id, lessonDay]
   );
 
   function formatTime(s: number): string {
@@ -844,6 +886,7 @@ export default function LessonRunner({
     }
 
     try {
+      const currentProgressRecord = progressRecordRef.current;
       const payload = {
         profile_id: profileId,
         user_id: profileId,
@@ -854,7 +897,7 @@ export default function LessonRunner({
         completed_at: new Date().toISOString(),
       };
 
-      if (existingProgress?.id) {
+      if (currentProgressRecord?.id) {
         await supabase
           .from('lesson_progress')
           .update({
@@ -863,7 +906,7 @@ export default function LessonRunner({
             current_step: 4,
             user_id: profileId,
           })
-          .eq('id', existingProgress.id);
+          .eq('id', currentProgressRecord.id);
       } else {
         await supabase
           .from('lesson_progress')
@@ -932,6 +975,7 @@ export default function LessonRunner({
       <WeeklyExamRunner
         words={words}
         moduleTitle={module.title || module.title_pt}
+        isAdmin={isAdmin}
         onBack={onBack}
         onFinishExam={async (_score, earnedStars) => {
           await finishLesson(earnedStars);
@@ -989,7 +1033,7 @@ export default function LessonRunner({
           const stepNum = i + 1;
           const done = stepDone.has(stepNum);
           const active = stepNum === currentStep;
-          const canAccess = done || stepNum === currentStep;
+          const canAccess = isAdmin || done || stepNum === currentStep;
 
           return (
             <div key={s.step || i} className="flex items-center">
@@ -1003,6 +1047,8 @@ export default function LessonRunner({
                     ? 'bg-emerald-500 text-white cursor-pointer shadow-sm'
                     : active
                     ? 'bg-indigo-600 text-white shadow-md scale-105'
+                    : isAdmin
+                    ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200 cursor-pointer'
                     : 'bg-slate-100 text-slate-400 cursor-not-allowed opacity-50'
                 }`}
               >
@@ -1043,16 +1089,25 @@ export default function LessonRunner({
       </div>
 
       <div className="bg-white rounded-3xl shadow-md border border-slate-100 p-8 md:p-12 min-h-[420px] flex flex-col justify-center">
-        {currentStep === 1 && <Step1Flashcards words={words} onComplete={() => completeStep(1)} />}
+        {currentStep === 1 && (
+          <Step1Flashcards words={words} isAdmin={isAdmin} onComplete={() => completeStep(1)} />
+        )}
         {currentStep === 2 && <Step2Offline words={words} onComplete={() => completeStep(2)} />}
         {currentStep === 3 && (
-          <Step3MiniGames 
-            words={words} 
-            poolWords={words} 
-            onComplete={() => completeStep(3)} 
+          <Step3MiniGames
+            words={words}
+            poolWords={words}
+            onComplete={() => completeStep(3)}
           />
         )}
-        {currentStep === 4 && <Step4RealChallenge words={words} onShowPin={() => setShowPinModal(true)} />}
+        {currentStep === 4 && (
+          <Step4RealChallenge
+            words={words}
+            isAdmin={isAdmin}
+            onShowPin={() => setShowPinModal(true)}
+            onAdminApprove={() => finishLesson()}
+          />
+        )}
       </div>
 
       {showPinModal && (
@@ -1094,14 +1149,14 @@ export default function LessonRunner({
 }
 
 /* ==================== PASSO 3: CIRCUITO DE 4 MINIJOGOS ==================== */
-function Step3MiniGames({ 
-  words, 
-  poolWords, 
-  onComplete 
-}: { 
-  words: Word[]; 
-  poolWords: Word[]; 
-  onComplete: () => void 
+function Step3MiniGames({
+  words,
+  poolWords,
+  onComplete,
+}: {
+  words: Word[];
+  poolWords: Word[];
+  onComplete: () => void;
 }) {
   const [currentGame, setCurrentGame] = useState<1 | 2 | 3 | 4>(1);
   const [game1Done, setGame1Done] = useState(false);
@@ -1220,14 +1275,14 @@ function Step3MiniGames({
 }
 
 /* ==================== SUB-JOGO 1: ESCUTA E ENCONTRA ==================== */
-function SubGameListening({ 
-  words, 
-  poolWords, 
-  onFinish 
-}: { 
-  words: Word[]; 
-  poolWords: Word[]; 
-  onFinish: () => void 
+function SubGameListening({
+  words,
+  poolWords,
+  onFinish,
+}: {
+  words: Word[];
+  poolWords: Word[];
+  onFinish: () => void;
 }) {
   const [round, setRound] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1576,14 +1631,14 @@ function SubGameSpelling({ words, onFinish }: { words: Word[]; onFinish: () => v
 }
 
 /* ==================== SUB-JOGO 4: BALÃO MÁGICO ==================== */
-function SubGameBalloon({ 
-  words, 
-  poolWords, 
-  onFinish 
-}: { 
-  words: Word[]; 
-  poolWords: Word[]; 
-  onFinish: () => void 
+function SubGameBalloon({
+  words,
+  poolWords,
+  onFinish,
+}: {
+  words: Word[];
+  poolWords: Word[];
+  onFinish: () => void;
 }) {
   const [round, setRound] = useState(0);
   const [poppedId, setPoppedId] = useState<string | null>(null);
@@ -1677,8 +1732,16 @@ function SubGameBalloon({
   );
 }
 
-/* ==================== PASSO 1: FLASHCARDS + FRASE DO DIA A DIA & MICROFONE ==================== */
-function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () => void }) {
+/* ==================== PASSO 1: FLASHCARDS + FRASE DO DIA A DIA & MICROFONE CONTÍNUO ==================== */
+function Step1Flashcards({
+  words,
+  isAdmin = false,
+  onComplete,
+}: {
+  words: Word[];
+  isAdmin?: boolean;
+  onComplete: () => void;
+}) {
   const [idx, setIdx] = useState(0);
   const [isListening, setIsListening] = useState(false);
   const [spokenText, setSpokenText] = useState('');
@@ -1686,7 +1749,11 @@ function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () 
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [attempts, setAttempts] = useState(0);
   const [matchedWordsList, setMatchedWordsList] = useState<string[]>([]);
+
   const recognitionRef = useRef<any>(null);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const accumulatedTranscriptRef = useRef<string>('');
+  const manualStopRef = useRef<boolean>(false);
 
   const word = words[idx] || {
     id: 'fallback',
@@ -1698,19 +1765,72 @@ function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () 
   const isLast = idx >= words.length - 1;
   const dailyPhrase = useMemo(() => getDailyPhrase(word), [word]);
 
-  useEffect(() => {
-    setIsListening(false);
-    setSpokenText('');
-    setPronunciationPassed(false);
-    setFeedbackMsg(null);
-    setAttempts(0);
-    setMatchedWordsList([]);
+  const stopRecordingCleanly = useCallback(() => {
+    manualStopRef.current = true;
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch (e) {}
     }
-  }, [idx, word.id]);
+    setIsListening(false);
+  }, []);
+
+  useEffect(() => {
+    stopRecordingCleanly();
+    setSpokenText('');
+    setPronunciationPassed(false);
+    setFeedbackMsg(null);
+    setAttempts(0);
+    setMatchedWordsList([]);
+    accumulatedTranscriptRef.current = '';
+  }, [idx, word.id, stopRecordingCleanly]);
+
+  useEffect(() => {
+    return () => {
+      stopRecordingCleanly();
+    };
+  }, [stopRecordingCleanly]);
+
+  const evaluateCapturedSpeech = useCallback(
+    (finalTranscript: string) => {
+      const cleaned = finalTranscript.trim();
+      if (!cleaned) {
+        setFeedbackMsg('Não consegui ouvir. Chegue mais perto do microfone e tente de novo!');
+        return;
+      }
+
+      setSpokenText(cleaned);
+      const currentAttempt = attempts + 1;
+      setAttempts(currentAttempt);
+
+      const result = evaluateSpeechSimilarity(
+        cleaned,
+        dailyPhrase.en,
+        word.word_en,
+        attempts
+      );
+
+      setMatchedWordsList(result.matchedWords);
+
+      if (result.passed) {
+        setPronunciationPassed(true);
+        setFeedbackMsg('🌟 Muito bem! Pronúncia aprovada!');
+        playSuccessSound();
+      } else {
+        playErrorSound();
+        setFeedbackMsg(
+          currentAttempt >= 2
+            ? 'Quase lá! Ouça o botão devagar (🐢) e tente falar mais uma vez.'
+            : 'Boa tentativa! Ouça a frase novamente e tente repetir bem claro.'
+        );
+      }
+    },
+    [attempts, dailyPhrase.en, word.word_en]
+  );
 
   const renderHighlightedSentence = () => {
     const tokens = dailyPhrase.en.split(/(\s+)/);
@@ -1749,53 +1869,65 @@ function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () 
       return;
     }
 
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
+    // Se já estiver gravando e a criança clicar novamente, encerra e avalia imediatamente
+    if (isListening) {
+      const captured = accumulatedTranscriptRef.current;
+      stopRecordingCleanly();
+      evaluateCapturedSpeech(captured);
       return;
     }
 
     const recognition = new SpeechRecognitionAPI();
     recognition.lang = 'en-US';
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 2;
     recognitionRef.current = recognition;
 
+    accumulatedTranscriptRef.current = '';
+    manualStopRef.current = false;
+    setSpokenText('');
     setIsListening(true);
-    setFeedbackMsg('🎤 Ouvindo... Repita a frase em inglês!');
+    setFeedbackMsg('🎤 Ouvindo... Fale a frase completa com calma!');
+
+    const resetSilenceTimer = () => {
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = setTimeout(() => {
+        const captured = accumulatedTranscriptRef.current;
+        stopRecordingCleanly();
+        evaluateCapturedSpeech(captured);
+      }, SILENCE_TIMEOUT_MS);
+    };
+
+    // Inicia um timeout máximo de 8 segundos caso a criança não fale nada
+    silenceTimerRef.current = setTimeout(() => {
+      const captured = accumulatedTranscriptRef.current;
+      stopRecordingCleanly();
+      evaluateCapturedSpeech(captured);
+    }, 8000);
 
     recognition.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      setSpokenText(transcript);
-
-      const currentAttempt = attempts + 1;
-      setAttempts(currentAttempt);
-
-      const result = evaluateSpeechSimilarity(
-        transcript,
-        dailyPhrase.en,
-        word.word_en,
-        attempts
-      );
-
-      setMatchedWordsList(result.matchedWords);
-
-      if (result.passed) {
-        setPronunciationPassed(true);
-        setFeedbackMsg('🌟 Muito bem! Pronúncia aprovada!');
-        playSuccessSound();
-      } else {
-        playErrorSound();
-        setFeedbackMsg(
-          currentAttempt >= 2
-            ? 'Quase lá! Ouça o botão devagar (🐢) e tente falar mais uma vez.'
-            : 'Boa tentativa! Ouça a frase novamente e tente repetir bem claro.'
-        );
+      let fullText = '';
+      for (let i = 0; i < event.results.length; i++) {
+        fullText += event.results[i][0].transcript + ' ';
       }
+      const trimmed = fullText.trim();
+      accumulatedTranscriptRef.current = trimmed;
+      setSpokenText(trimmed);
+
+      // Mostra palavras acertadas em tempo real enquanto fala
+      const liveCheck = evaluateSpeechSimilarity(trimmed, dailyPhrase.en, word.word_en, attempts);
+      setMatchedWordsList(liveCheck.matchedWords);
+
+      // Reinicia os 2,3s de silêncio toda vez que uma palavra nova é falada
+      resetSilenceTimer();
     };
 
     recognition.onerror = (event: any) => {
-      setIsListening(false);
+      if (manualStopRef.current) return;
+      if (event.error === 'no-speech') return; // Ignora pausas breves no modo contínuo
+
+      stopRecordingCleanly();
       const nextAttempt = attempts + 1;
       setAttempts(nextAttempt);
 
@@ -1811,13 +1943,18 @@ function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () 
     };
 
     recognition.onend = () => {
-      setIsListening(false);
+      // Se o navegador encerrou sozinho antes do nosso timer e ainda não avaliamos
+      if (!manualStopRef.current) {
+        const captured = accumulatedTranscriptRef.current;
+        stopRecordingCleanly();
+        evaluateCapturedSpeech(captured);
+      }
     };
 
     try {
       recognition.start();
     } catch (e) {
-      setIsListening(false);
+      stopRecordingCleanly();
     }
   };
 
@@ -1928,55 +2065,59 @@ function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () 
               : 'bg-amber-500 hover:bg-amber-600 text-white hover:scale-102 active:scale-95'
           }`}
         >
-          <Mic className="w-6 h-6" />
+          {isListening ? <Square className="w-5 h-5 fill-current" /> : <Mic className="w-6 h-6" />}
           <span>
             {isListening
-              ? 'Ouvindo você falar...'
+              ? 'Terminei de Falar (Clique ou aguarde)'
               : pronunciationPassed
               ? 'Pronúncia Aprovada! (Falar de novo)'
               : 'Repetir no Microfone'}
           </span>
         </button>
 
-        {feedbackMsg && (
+        {(feedbackMsg || spokenText) && (
           <div
             className={`mt-3 p-3 rounded-2xl text-sm font-extrabold border ${
               pronunciationPassed
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : isListening
+                ? 'bg-rose-50 text-rose-700 border-rose-200'
                 : 'bg-amber-50 text-amber-800 border-amber-200'
             }`}
           >
-            <p>{feedbackMsg}</p>
+            {feedbackMsg && <p>{feedbackMsg}</p>}
             {spokenText && (
-              <p className="text-xs font-semibold text-slate-500 mt-1">
-                O microfone entendeu: <span className="italic">"{spokenText}"</span>
+              <p className="text-xs font-semibold text-slate-600 mt-1">
+                Ouvindo agora: <span className="italic font-bold">"{spokenText}"</span>
               </p>
             )}
           </div>
         )}
       </div>
 
-      {/* BOTÃO DE AVANÇAR (BLOQUEADO ATÉ COMPLETAR A PRONÚNCIA) */}
-      <button
-        type="button"
-        disabled={!pronunciationPassed}
-        onClick={() => (isLast ? onComplete() : setIdx((i) => i + 1))}
-        className={`w-full sm:w-auto font-extrabold px-10 py-4 rounded-2xl shadow-md transition-all inline-flex items-center justify-center gap-2 text-base ${
-          pronunciationPassed
-            ? 'bg-indigo-600 hover:bg-indigo-700 text-white active:scale-95 cursor-pointer'
-            : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-70'
-        }`}
-      >
-        {!pronunciationPassed && <Lock className="w-5 h-5" />}
-        <span>
-          {!pronunciationPassed
-            ? 'Repita a frase no microfone para avançar'
-            : isLast
-            ? 'Concluir Passo 1'
-            : 'Próxima Palavra'}
-        </span>
-        {pronunciationPassed && <ChevronRight className="w-6 h-6" />}
-      </button>
+      {/* BOTÃO DE AVANÇAR (BLOQUEADO ATÉ COMPLETAR A PRONÚNCIA, EXCETO ADMIN) */}
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+        <button
+          type="button"
+          disabled={!pronunciationPassed && !isAdmin}
+          onClick={() => (isLast ? onComplete() : setIdx((i) => i + 1))}
+          className={`w-full sm:w-auto font-extrabold px-10 py-4 rounded-2xl shadow-md transition-all inline-flex items-center justify-center gap-2 text-base ${
+            pronunciationPassed || isAdmin
+              ? 'bg-indigo-600 hover:bg-indigo-700 text-white active:scale-95 cursor-pointer'
+              : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+          }`}
+        >
+          {!pronunciationPassed && !isAdmin && <Lock className="w-5 h-5" />}
+          <span>
+            {!pronunciationPassed && !isAdmin
+              ? 'Repita a frase no microfone para avançar'
+              : isLast
+              ? 'Concluir Passo 1'
+              : 'Próxima Palavra'}
+          </span>
+          {(pronunciationPassed || isAdmin) && <ChevronRight className="w-6 h-6" />}
+        </button>
+      </div>
     </div>
   );
 }
@@ -2016,7 +2157,17 @@ function Step2Offline({ words, onComplete }: { words: Word[]; onComplete: () => 
   );
 }
 
-function Step4RealChallenge({ words, onShowPin }: { words: Word[]; onShowPin: () => void }) {
+function Step4RealChallenge({
+  words,
+  isAdmin = false,
+  onShowPin,
+  onAdminApprove,
+}: {
+  words: Word[];
+  isAdmin?: boolean;
+  onShowPin: () => void;
+  onAdminApprove?: () => void;
+}) {
   const challengeWords = words.slice(0, 3);
   return (
     <div className="text-center py-4 max-w-2xl mx-auto w-full">
@@ -2034,13 +2185,25 @@ function Step4RealChallenge({ words, onShowPin }: { words: Word[]; onShowPin: ()
           ))}
         </div>
       </div>
-      <button
-        onClick={onShowPin}
-        className="bg-rose-500 hover:bg-rose-600 text-white font-bold px-10 py-4 rounded-2xl shadow-lg cursor-pointer text-base"
-      >
-        <Lock className="w-6 h-6 inline mr-2" />
-        Pedir confirmação dos pais (PIN)
-      </button>
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+        <button
+          onClick={onShowPin}
+          className="bg-rose-500 hover:bg-rose-600 text-white font-bold px-10 py-4 rounded-2xl shadow-lg cursor-pointer text-base"
+        >
+          <Lock className="w-6 h-6 inline mr-2" />
+          Pedir confirmação dos pais (PIN)
+        </button>
+
+        {isAdmin && onAdminApprove && (
+          <button
+            onClick={onAdminApprove}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-8 py-4 rounded-2xl shadow-lg cursor-pointer text-base"
+          >
+            <Check className="w-5 h-5 inline mr-1.5" />
+            Aprovar Direto (Admin)
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -2123,7 +2286,7 @@ function WordSearchBoard({
 
   return (
     <div className="flex flex-col items-center w-full">
-      <div 
+      <div
         className="grid gap-1.5 sm:gap-2 p-3 bg-indigo-50/70 border-2 border-indigo-200 rounded-3xl max-w-full mx-auto shadow-xs"
         style={{
           gridTemplateColumns: `repeat(${gridData.size}, minmax(0, 1fr))`,
@@ -2167,8 +2330,8 @@ function WordSearchBoard({
   );
 }
 
-/* ==================== PROVA AVALIATIVA (5 FASES • NOTA 0 A 10) ==================== */
-type ExamPhase = 'listening' | 'context' | 'spelling' | 'word_search' | 'match';
+/* ==================== PROVA AVALIATIVA (6 FASES INCLUINDO FALA • 3 CHANCES • NOTA 0 A 10) ==================== */
+type ExamPhase = 'listening' | 'context' | 'spelling' | 'word_search' | 'match' | 'speaking';
 
 interface ExamQuestion {
   id: number;
@@ -2177,6 +2340,7 @@ interface ExamQuestion {
   options?: string[];
   contextSentence?: string;
   scrambledLetters?: { id: number; char: string }[];
+  dailyPhrase?: DailyPhraseData;
 }
 
 interface ExamAnswerRecord {
@@ -2186,14 +2350,18 @@ interface ExamAnswerRecord {
   correctAnswerText: string;
 }
 
+const MAX_SPEECH_ATTEMPTS = 3;
+
 function WeeklyExamRunner({
   words,
   moduleTitle,
+  isAdmin = false,
   onBack,
   onFinishExam,
 }: {
   words: Word[];
   moduleTitle: string;
+  isAdmin?: boolean;
   onBack: () => void;
   onFinishExam: (score: number, earnedStars: number) => void;
 }) {
@@ -2206,13 +2374,45 @@ function WeeklyExamRunner({
   const [examRecords, setExamRecords] = useState<ExamAnswerRecord[]>([]);
   const [examFinished, setExamFinished] = useState(false);
 
+  // Estados específicos da fase de fala (speaking) com gravação contínua
+  const [isExamListening, setIsExamListening] = useState(false);
+  const [examSpeechFeedback, setExamSpeechFeedback] = useState<string | null>(null);
+  const [examSpokenText, setExamSpokenText] = useState('');
+  const [examSpeechAttempts, setExamSpeechAttempts] = useState(0);
+  const [examMatchedWords, setExamMatchedWords] = useState<string[]>([]);
+
+  const examRecognitionRef = useRef<any>(null);
+  const examSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const examAccumulatedRef = useRef<string>('');
+  const examManualStopRef = useRef<boolean>(false);
+
+  const stopExamRecordingCleanly = useCallback(() => {
+    examManualStopRef.current = true;
+    if (examSilenceTimerRef.current) {
+      clearTimeout(examSilenceTimerRef.current);
+      examSilenceTimerRef.current = null;
+    }
+    if (examRecognitionRef.current) {
+      try {
+        examRecognitionRef.current.stop();
+      } catch (e) {}
+    }
+    setIsExamListening(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopExamRecordingCleanly();
+    };
+  }, [stopExamRecordingCleanly]);
+
   useEffect(() => {
     (async () => {
       if (!words || words.length === 0) return;
 
       let wordPool = [...words];
 
-      if (wordPool.length < 25) {
+      if (wordPool.length < 24) {
         const { data: pastWords } = await supabase
           .from('words')
           .select('*')
@@ -2223,19 +2423,19 @@ function WeeklyExamRunner({
           const uniquePast = (pastWords as Word[]).filter(
             (pw) => !wordPool.some((w) => w.word_en.toLowerCase() === pw.word_en.toLowerCase())
           );
-          const needed = 25 - wordPool.length;
+          const needed = 24 - wordPool.length;
           wordPool = [...wordPool, ...uniquePast.slice(0, needed)];
         }
       }
 
       const shuffled = [...wordPool].sort(() => Math.random() - 0.5);
-      const examWords = shuffled.slice(0, Math.min(25, shuffled.length));
+      const examWords = shuffled.slice(0, Math.min(24, shuffled.length));
 
       const generated: ExamQuestion[] = [];
       let qId = 1;
 
       examWords.forEach((target, index) => {
-        const phaseIndex = index % 5;
+        const phaseIndex = index % 6;
         const otherWords = examWords.filter((w) => w.id !== target.id);
 
         if (phaseIndex === 0) {
@@ -2278,7 +2478,7 @@ function WeeklyExamRunner({
             phase: 'word_search',
             target,
           });
-        } else {
+        } else if (phaseIndex === 4) {
           const wrong = otherWords
             .sort(() => Math.random() - 0.5)
             .slice(0, 2)
@@ -2288,6 +2488,13 @@ function WeeklyExamRunner({
             phase: 'match',
             target,
             options: [target.word_pt, ...wrong].sort(() => Math.random() - 0.5),
+          });
+        } else {
+          generated.push({
+            id: qId++,
+            phase: 'speaking',
+            target,
+            dailyPhrase: getDailyPhrase(target),
           });
         }
       });
@@ -2300,13 +2507,25 @@ function WeeklyExamRunner({
   const totalQuestions = questions.length;
 
   useEffect(() => {
+    stopExamRecordingCleanly();
     if (q) {
-      setTimeout(() => speakWord(q.target.word_en), 250);
+      setTimeout(() => {
+        if (q.phase === 'speaking' && q.dailyPhrase) {
+          speakSentenceSlowOrNormal(q.dailyPhrase.en, 0.9);
+        } else {
+          speakWord(q.target.word_en);
+        }
+      }, 250);
     }
     setSelectedLetterIndices([]);
     setAnswered(false);
     setSelectedOpt(null);
-  }, [currentIdx, q]);
+    setExamSpeechFeedback(null);
+    setExamSpokenText('');
+    setExamSpeechAttempts(0);
+    setExamMatchedWords([]);
+    examAccumulatedRef.current = '';
+  }, [currentIdx, q, stopExamRecordingCleanly]);
 
   if (!q) {
     return (
@@ -2341,7 +2560,7 @@ function WeeklyExamRunner({
       } else {
         setExamFinished(true);
       }
-    }, 1100);
+    }, 1200);
   };
 
   const handleSelectOption = (chosenText: string, correctText: string) => {
@@ -2370,6 +2589,159 @@ function WeeklyExamRunner({
 
     const isCorrect = currentSpelled === targetClean;
     advanceWithRecord(isCorrect, currentSpelled || '(Em branco)', targetClean);
+  };
+
+  const evaluateExamCapturedSpeech = (finalTranscript: string) => {
+    if (answered || !q.dailyPhrase) return;
+    const phrase = q.dailyPhrase;
+    const cleaned = finalTranscript.trim();
+
+    const currentAttempt = examSpeechAttempts + 1;
+    setExamSpeechAttempts(currentAttempt);
+
+    if (!cleaned) {
+      if (currentAttempt >= MAX_SPEECH_ATTEMPTS) {
+        setExamSpeechFeedback('❌ Não foi possível captar o áudio nas 3 tentativas. Avançando...');
+        advanceWithRecord(false, '(Áudio não captado)', phrase.en);
+      } else {
+        const remaining = MAX_SPEECH_ATTEMPTS - currentAttempt;
+        setExamSpeechFeedback(
+          `Não consegui ouvir direito. Você ainda tem ${remaining} ${remaining === 1 ? 'chance' : 'chances'} — fale mais perto do microfone!`
+        );
+      }
+      return;
+    }
+
+    setExamSpokenText(cleaned);
+    const result = evaluateSpeechSimilarity(
+      cleaned,
+      phrase.en,
+      q.target.word_en,
+      examSpeechAttempts
+    );
+    setExamMatchedWords(result.matchedWords);
+
+    if (result.passed) {
+      setExamSpeechFeedback('🌟 Pronúncia excelente! Ponto garantido!');
+      advanceWithRecord(true, cleaned, phrase.en);
+    } else if (currentAttempt >= MAX_SPEECH_ATTEMPTS) {
+      setExamSpeechFeedback('❌ Sem mais tentativas para esta questão. Avançando...');
+      advanceWithRecord(false, cleaned, phrase.en);
+    } else {
+      const remaining = MAX_SPEECH_ATTEMPTS - currentAttempt;
+      playErrorSound();
+      setExamSpeechFeedback(
+        `Quase lá! Você ainda tem ${remaining} ${remaining === 1 ? 'chance' : 'chances'}. Ouça devagar (🐢) e tente falar novamente.`
+      );
+    }
+  };
+
+  const handleExamSpeech = () => {
+    if (answered || !q.dailyPhrase) return;
+    const phrase = q.dailyPhrase;
+
+    const SpeechRecognitionAPI =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionAPI) {
+      setExamSpeechFeedback('Navegador sem microfone integrado. Questão validada!');
+      advanceWithRecord(true, '(Microfone indisponível)', phrase.en);
+      return;
+    }
+
+    // Se já está gravando e a criança clicar novamente, encerra e avalia na hora
+    if (isExamListening) {
+      const captured = examAccumulatedRef.current;
+      stopExamRecordingCleanly();
+      evaluateExamCapturedSpeech(captured);
+      return;
+    }
+
+    const recognition = new SpeechRecognitionAPI();
+    recognition.lang = 'en-US';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 2;
+    examRecognitionRef.current = recognition;
+
+    examAccumulatedRef.current = '';
+    examManualStopRef.current = false;
+    setExamSpokenText('');
+    setIsExamListening(true);
+    setExamSpeechFeedback(
+      `🎤 Ouvindo (Chance ${examSpeechAttempts + 1} de ${MAX_SPEECH_ATTEMPTS})... Fale a frase completa com calma!`
+    );
+
+    const resetSilenceTimer = () => {
+      if (examSilenceTimerRef.current) clearTimeout(examSilenceTimerRef.current);
+      examSilenceTimerRef.current = setTimeout(() => {
+        const captured = examAccumulatedRef.current;
+        stopExamRecordingCleanly();
+        evaluateExamCapturedSpeech(captured);
+      }, SILENCE_TIMEOUT_MS);
+    };
+
+    // Timeout inicial de 8s caso nenhuma palavra seja falada
+    examSilenceTimerRef.current = setTimeout(() => {
+      const captured = examAccumulatedRef.current;
+      stopExamRecordingCleanly();
+      evaluateExamCapturedSpeech(captured);
+    }, 8000);
+
+    recognition.onresult = (event: any) => {
+      let fullText = '';
+      for (let i = 0; i < event.results.length; i++) {
+        fullText += event.results[i][0].transcript + ' ';
+      }
+      const trimmed = fullText.trim();
+      examAccumulatedRef.current = trimmed;
+      setExamSpokenText(trimmed);
+
+      const liveCheck = evaluateSpeechSimilarity(
+        trimmed,
+        phrase.en,
+        q.target.word_en,
+        examSpeechAttempts
+      );
+      setExamMatchedWords(liveCheck.matchedWords);
+
+      resetSilenceTimer();
+    };
+
+    recognition.onerror = (event: any) => {
+      if (examManualStopRef.current) return;
+      if (event.error === 'no-speech') return;
+
+      stopExamRecordingCleanly();
+      const nextAttempt = examSpeechAttempts + 1;
+      setExamSpeechAttempts(nextAttempt);
+
+      if (event.error === 'not-allowed') {
+        setExamSpeechFeedback('⚠️ Permita o acesso ao microfone no navegador para responder.');
+      } else if (nextAttempt >= MAX_SPEECH_ATTEMPTS) {
+        setExamSpeechFeedback('❌ Não foi possível captar o áudio nas 3 tentativas. Avançando...');
+        advanceWithRecord(false, '(Áudio não captado)', phrase.en);
+      } else {
+        const remaining = MAX_SPEECH_ATTEMPTS - nextAttempt;
+        setExamSpeechFeedback(
+          `Não consegui ouvir direito. Você ainda tem ${remaining} ${remaining === 1 ? 'chance' : 'chances'} — fale mais perto do microfone!`
+        );
+      }
+    };
+
+    recognition.onend = () => {
+      if (!examManualStopRef.current) {
+        const captured = examAccumulatedRef.current;
+        stopExamRecordingCleanly();
+        evaluateExamCapturedSpeech(captured);
+      }
+    };
+
+    try {
+      recognition.start();
+    } catch (e) {
+      stopExamRecordingCleanly();
+    }
   };
 
   if (examFinished) {
@@ -2436,6 +2808,11 @@ function WeeklyExamRunner({
                       <Volume2 className="w-3.5 h-3.5" />
                     </button>
                     <span className="text-xs text-slate-400 font-normal">({item.question.target.word_pt})</span>
+                    {item.question.phase === 'speaking' && (
+                      <span className="text-[10px] font-black uppercase bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
+                        🎤 Fala
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Sua resposta: <strong className={item.isCorrect ? 'text-emerald-700' : 'text-rose-600 line-through'}>{item.userAnswerText}</strong>
@@ -2483,6 +2860,7 @@ function WeeklyExamRunner({
             {q.phase === 'spelling' && '🔤 3. Monte as Letras'}
             {q.phase === 'word_search' && '🔍 4. Caça-Palavras'}
             {q.phase === 'match' && '🔄 5. O que Significa?'}
+            {q.phase === 'speaking' && '🎤 6. Pronúncia & Fala'}
           </span>
           <span className="text-xs text-slate-400 font-bold">
             {currentIdx + 1} de {totalQuestions}
@@ -2582,7 +2960,7 @@ function WeeklyExamRunner({
           <>
             <div>
               <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Toque nas letras e monte o nome em inglês:</p>
-              
+
               <div className="my-4">
                 <button
                   onClick={() => speakWord(q.target.word_en)}
@@ -2738,6 +3116,135 @@ function WeeklyExamRunner({
               })}
             </div>
           </>
+        )}
+
+        {/* FASE 6: PRONÚNCIA & FALA NO MICROFONE (CONTÍNUO + 3 CHANCES) */}
+        {q.phase === 'speaking' && q.dailyPhrase && (
+          <div className="flex flex-col justify-between h-full">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">
+                  Desafio de Fala • Pronuncie a frase em inglês:
+                </p>
+                <span className="text-xs font-black bg-amber-100 text-amber-800 px-3 py-1 rounded-full">
+                  Chances restantes: {Math.max(0, MAX_SPEECH_ATTEMPTS - examSpeechAttempts)}/{MAX_SPEECH_ATTEMPTS}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-center gap-3 mb-4">
+                <WordVisual word={q.target} size="md" />
+                <div className="text-left">
+                  <p className="text-2xl font-black text-slate-800">{q.target.word_en}</p>
+                  <p className="text-sm font-bold text-indigo-600">{q.target.word_pt}</p>
+                </div>
+              </div>
+
+              <div className="bg-gradient-to-b from-indigo-50/80 to-sky-50/60 border-2 border-indigo-100 rounded-2xl p-5 mb-5 text-left">
+                <p className="text-xl sm:text-2xl leading-relaxed mb-1">
+                  {q.dailyPhrase.en.split(/(\s+)/).map((token, idx) => {
+                    if (/^\s+$/.test(token)) return <span key={idx}>{token}</span>;
+                    const cleanToken = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+                    const cleanTarget = q.target.word_en.toLowerCase().replace(/[^a-z0-9]/g, '');
+                    const wasSpokenRight = examMatchedWords.includes(cleanToken);
+                    const isKeyword = cleanToken === cleanTarget;
+
+                    return (
+                      <span
+                        key={idx}
+                        className={`font-black ${
+                          wasSpokenRight
+                            ? 'text-emerald-600 underline decoration-emerald-400 decoration-2'
+                            : isKeyword
+                            ? 'text-indigo-700 bg-indigo-100 px-1.5 py-0.5 rounded-md'
+                            : 'text-slate-800'
+                        }`}
+                      >
+                        {token}
+                      </span>
+                    );
+                  })}
+                </p>
+
+                {q.dailyPhrase.phonetic && (
+                  <p className="text-sm font-bold text-indigo-600 italic mb-1">
+                    {q.dailyPhrase.phonetic}
+                  </p>
+                )}
+
+                <p className="text-sm font-bold text-slate-600 mb-3">
+                  "{q.dailyPhrase.pt}"
+                </p>
+
+                <div className="flex items-center gap-2 pt-2 border-t border-indigo-100">
+                  <button
+                    type="button"
+                    onClick={() => speakSentenceSlowOrNormal(q.dailyPhrase!.en, 0.9)}
+                    className="flex-1 bg-white hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 font-extrabold py-2 px-3 rounded-xl text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                  >
+                    <Volume2 className="w-4 h-4" /> Ouvir Frase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => speakSentenceSlowOrNormal(q.dailyPhrase!.en, 0.6)}
+                    className="bg-white hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-200 font-extrabold py-2 px-3 rounded-xl text-xs inline-flex items-center justify-center gap-1 cursor-pointer transition-all"
+                  >
+                    <Turtle className="w-4 h-4" /> Devagar
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={answered}
+                  onClick={handleExamSpeech}
+                  className={`w-full sm:w-auto px-8 py-4 rounded-2xl font-black text-base shadow-lg transition-all inline-flex items-center justify-center gap-3 cursor-pointer ${
+                    isExamListening
+                      ? 'bg-rose-500 text-white animate-pulse scale-105'
+                      : answered
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : 'bg-amber-500 hover:bg-amber-600 text-white hover:scale-102 active:scale-95'
+                  }`}
+                >
+                  {isExamListening ? <Square className="w-5 h-5 fill-current" /> : <Mic className="w-6 h-6" />}
+                  <span>
+                    {isExamListening ? 'Terminei de Falar (Clique ou aguarde)' : 'Falar no Microfone'}
+                  </span>
+                </button>
+
+                {isAdmin && !answered && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      advanceWithRecord(true, `${q.dailyPhrase!.en} (Simulado Admin)`, q.dailyPhrase!.en)
+                    }
+                    className="px-5 py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow cursor-pointer"
+                  >
+                    ✔ Simular Acerto (Admin)
+                  </button>
+                )}
+              </div>
+
+              {(examSpeechFeedback || examSpokenText) && (
+                <div
+                  className={`mt-3 p-3 rounded-2xl text-xs sm:text-sm font-extrabold border ${
+                    isExamListening
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {examSpeechFeedback && <p>{examSpeechFeedback}</p>}
+                  {examSpokenText && (
+                    <p className="text-xs font-semibold text-slate-600 mt-1">
+                      Ouvindo agora: <span className="italic font-bold">"{examSpokenText}"</span>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
         )}
       </div>
     </div>
