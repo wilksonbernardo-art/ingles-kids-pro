@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ArrowLeft, Volume2, Check, Lock, Star, Pencil, ChevronRight, Search } from 'lucide-react';
+import {
+  ArrowLeft,
+  Volume2,
+  Check,
+  Lock,
+  Star,
+  Pencil,
+  ChevronRight,
+  Search,
+  Mic,
+  Turtle,
+  Sparkles,
+} from 'lucide-react';
 import type { Module, Word, LessonProgress } from '@/lib/supabase';
 import { supabase, LESSON_STEPS } from '@/lib/supabase';
 import { speakWord, playSuccessSound, playErrorSound } from '@/lib/speech';
@@ -520,6 +532,134 @@ function getContextSentence(word: Word): string {
   return `No dia a dia, quando falamos sobre "${word.word_pt.toLowerCase()}", usamos a palavra _____ em inglês.`;
 }
 
+/* ==================== DICIONÁRIO DE FRASES COTIDIANAS + FONÉTICA ==================== */
+type DailyPhraseData = {
+  en: string;
+  phonetic: string;
+  pt: string;
+};
+
+const DAILY_PHRASES: Record<string, DailyPhraseData> = {
+  // Módulo 1
+  hello: { en: 'Hello, my friend!', phonetic: '(Hé-lou, mai frénd!)', pt: 'Olá, meu amigo!' },
+  hi: { en: 'Hi! Nice to see you.', phonetic: '(Hai! Nais tu si iu.)', pt: 'Oi! Legal ver você.' },
+  bye: { en: 'Bye! See you tomorrow.', phonetic: '(Bai! Si iu tu-mó-rou.)', pt: 'Tchau! Vejo você amanhã.' },
+  please: { en: 'Please, help me.', phonetic: '(Pliz, hélp mi.)', pt: 'Por favor, me ajude.' },
+  thanks: { en: 'Thanks for your help!', phonetic: '(Fénks fór iór hélp!)', pt: 'Obrigado pela sua ajuda!' },
+  yes: { en: 'Yes, I am ready!', phonetic: '(Iés, ai ém ré-di!)', pt: 'Sim, eu estou pronto!' },
+  mom: { en: 'I love my mom.', phonetic: '(Ai lâv mai mâm.)', pt: 'Eu amo a minha mamãe.' },
+  dad: { en: 'My dad is strong.', phonetic: '(Mai déd iz stróng.)', pt: 'Meu papai é forte.' },
+  brother: { en: 'I play with my brother.', phonetic: '(Ai plei uíf mai brâ-der.)', pt: 'Eu brinco com meu irmão.' },
+  sister: { en: 'My sister is very kind.', phonetic: '(Mai sís-ter iz vé-ri caind.)', pt: 'Minha irmã é muito gentil.' },
+  baby: { en: 'The baby is sleeping.', phonetic: '(Dê bei-bi iz slí-pin.)', pt: 'O bebê está dormindo.' },
+  family: { en: 'I love my family.', phonetic: '(Ai lâv mai fé-mi-li.)', pt: 'Eu amo a minha família.' },
+  red: { en: 'The apple is red.', phonetic: '(Dê é-pol iz réd.)', pt: 'A maçã é vermelha.' },
+  blue: { en: 'The sky is blue.', phonetic: '(Dê scai iz blu.)', pt: 'O céu é azul.' },
+  yellow: { en: 'The sun is yellow.', phonetic: '(Dê sân iz ié-lou.)', pt: 'O sol é amarelo.' },
+  green: { en: 'The grass is green.', phonetic: '(Dê grés iz grin.)', pt: 'A grama é verde.' },
+  pink: { en: 'I like the pink flower.', phonetic: '(Ai laic dê pínk fláu-er.)', pt: 'Eu gosto da flor rosa.' },
+  white: { en: 'The cloud is white.', phonetic: '(Dê claud iz uait.)', pt: 'A nuvem é branca.' },
+  dog: { en: 'The dog likes to play.', phonetic: '(Dê dóg laics tu plei.)', pt: 'O cachorro gosta de brincar.' },
+  cat: { en: 'The cat drinks milk.', phonetic: '(Dê quét drínks mílk.)', pt: 'O gato bebe leite.' },
+  bird: { en: 'The bird can fly high.', phonetic: '(Dê bârd quén flai hai.)', pt: 'O pássaro pode voar alto.' },
+  fish: { en: 'The fish swims in the water.', phonetic: '(Dê fích suíms in dê uó-ter.)', pt: 'O peixe nada na água.' },
+  duck: { en: 'The yellow duck is cute.', phonetic: '(Dê ié-lou dâk iz quiút.)', pt: 'O pato amarelo é fofo.' },
+  bee: { en: 'The bee makes sweet honey.', phonetic: '(Dê bi meiks suít hâ-ni.)', pt: 'A abelha faz mel doce.' },
+  look: { en: 'Look at the bright stars!', phonetic: '(Lúk ét dê brait stárs!)', pt: 'Olhe para as estrelas brilhantes!' },
+  listen: { en: 'Listen to the teacher.', phonetic: '(Lí-sen tu dê tí-tcher.)', pt: 'Ouça a professora.' },
+  smile: { en: 'You have a pretty smile.', phonetic: '(Iu hév ei prí-ti smail.)', pt: 'Você tem um sorriso bonito.' },
+  hug: { en: 'Give me a big hug!', phonetic: '(Guív mi ei bíg hâg!)', pt: 'Me dê um grande abraço!' },
+  come: { en: 'Come here and play with me.', phonetic: '(Câm rír énd plei uíf mi.)', pt: 'Venha aqui e brinque comigo.' },
+  go: { en: 'Let us go to the park!', phonetic: '(Lét âs gou tu dê párk!)', pt: 'Vamos ir para o parque!' },
+
+  // Exemplos cotidianos gerais
+  water: { en: 'I want to drink water.', phonetic: '(Ai uânt tu drínk uó-ter.)', pt: 'Eu quero beber água.' },
+  milk: { en: 'I drink warm milk in the morning.', phonetic: '(Ai drínk uórm mílk in dê mór-nin.)', pt: 'Eu bebo leite morno de manhã.' },
+  bread: { en: 'I eat bread with butter.', phonetic: '(Ai ít bréd uíf bâ-ter.)', pt: 'Eu como pão com manteiga.' },
+  apple: { en: 'I eat a red apple every day.', phonetic: '(Ai ít ei réd é-pol é-vri dei.)', pt: 'Eu como uma maçã vermelha todo dia.' },
+  wash: { en: 'I wash my hands with soap.', phonetic: '(Ai uóch mai hénds uíf soup.)', pt: 'Eu lavo minhas mãos com sabonete.' },
+  teeth: { en: 'I brush my teeth after lunch.', phonetic: '(Ai brâch mai tif éf-ter lântch.)', pt: 'Eu escovo meus dentes depois do almoço.' },
+  happy: { en: 'I am very happy today!', phonetic: '(Ai ém vé-ri hé-pi tu-dei!)', pt: 'Eu estou muito feliz hoje!' },
+  book: { en: 'I like to read my book.', phonetic: '(Ai laic tu ríd mai búk.)', pt: 'Eu gosto de ler meu livro.' },
+  ball: { en: 'Let us play with the ball.', phonetic: '(Lét âs plei uíf dê ból.)', pt: 'Vamos brincar com a bola.' },
+};
+
+function getDailyPhrase(word: Word): DailyPhraseData {
+  const wAny = word as Word & { example_phrase_pt?: string; example_phrase_phonetic?: string };
+  if (wAny.example_phrase && wAny.example_phrase_pt) {
+    return {
+      en: wAny.example_phrase,
+      phonetic: wAny.example_phrase_phonetic || '',
+      pt: wAny.example_phrase_pt,
+    };
+  }
+
+  const key = word.word_en.trim().toLowerCase();
+  if (DAILY_PHRASES[key]) {
+    return DAILY_PHRASES[key];
+  }
+
+  if (key.length === 1 && /^[a-z]$/.test(key)) {
+    const upper = key.toUpperCase();
+    const cleanPhonetic = formatFriendlyPhonetic(word.phonetic).replace(/[()]/g, '');
+    return {
+      en: `This is the letter ${upper}.`,
+      phonetic: `(Dís iz dê lé-ter ${cleanPhonetic || upper}.)`,
+      pt: `Esta é a letra ${upper}.`,
+    };
+  }
+
+  const cleanPhonetic = formatFriendlyPhonetic(word.phonetic).replace(/[()]/g, '');
+  return {
+    en: `I like the word ${word.word_en.toLowerCase()}.`,
+    phonetic: `(Ai laic dê uêrd ${cleanPhonetic || word.word_en.toLowerCase()}.)`,
+    pt: `Eu gosto da palavra ${word.word_pt.toLowerCase()}.`,
+  };
+}
+
+function speakSentenceSlowOrNormal(text: string, rate: number = 0.92) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = 'en-US';
+  utterance.rate = rate;
+  window.speechSynthesis.speak(utterance);
+}
+
+function evaluateSpeechSimilarity(spoken: string, target: string, keyword: string, attempts: number) {
+  const normalize = (str: string) =>
+    str
+      .toLowerCase()
+      .replace(/[.,!?;:'"()-]/g, '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+
+  const spokenWords = normalize(spoken);
+  const targetWords = normalize(target);
+  const cleanKeyword = keyword.toLowerCase().replace(/[.,!?;:'"()-]/g, '').trim();
+
+  if (spokenWords.length === 0) {
+    return { passed: false, ratio: 0, matchedWords: [] as string[] };
+  }
+
+  const matchedWords = targetWords.filter((tw) =>
+    spokenWords.some((sw) => sw === tw || (tw.length > 3 && sw.includes(tw)))
+  );
+
+  const ratio = targetWords.length > 0 ? matchedWords.length / targetWords.length : 0;
+  const saidKeyword = spokenWords.some(
+    (sw) => sw === cleanKeyword || (cleanKeyword.length > 2 && sw.includes(cleanKeyword))
+  );
+
+  const passed =
+    attempts >= 2
+      ? ratio >= 0.5 || saidKeyword
+      : (ratio >= 0.7 && saidKeyword) || ratio >= 0.85;
+
+  return { passed, ratio, matchedWords };
+}
+
 type LessonRunnerProps = {
   module: Module;
   lessonDay: number;
@@ -549,7 +689,7 @@ export default function LessonRunner({
 }: LessonRunnerProps) {
   const isExam = lessonDay === 6;
   const [words, setWords] = useState<Word[]>([]);
-  const [moduleAllWords, setModuleAllWords] = useState<Word[]>([]);
+  const [, setModuleAllWords] = useState<Word[]>([]);
   const [currentStep, setCurrentStep] = useState(existingProgress?.current_step || 1);
   const [timeLeft, setTimeLeft] = useState(STEP_DURATION);
   const [stepDone, setStepDone] = useState<Set<number>>(new Set());
@@ -614,7 +754,6 @@ export default function LessonRunner({
           dailyWords = typedAllWords;
         }
 
-        // Garante no máximo 7 palavras e no mínimo 5 por dia
         if (dailyWords.length > 7) {
           dailyWords = dailyWords.slice(0, 7);
         } else if (dailyWords.length < 5 && typedAllWords.length >= 5) {
@@ -1538,42 +1677,311 @@ function SubGameBalloon({
   );
 }
 
-/* ==================== PASSOS 1, 2 E 4 ==================== */
+/* ==================== PASSO 1: FLASHCARDS + FRASE DO DIA A DIA & MICROFONE ==================== */
 function Step1Flashcards({ words, onComplete }: { words: Word[]; onComplete: () => void }) {
   const [idx, setIdx] = useState(0);
-  const word = words[idx] || { word_en: 'HELLO', word_pt: 'Olá', emoji: '👋', phonetic: '(hé-lou)' };
+  const [isListening, setIsListening] = useState(false);
+  const [spokenText, setSpokenText] = useState('');
+  const [pronunciationPassed, setPronunciationPassed] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [attempts, setAttempts] = useState(0);
+  const [matchedWordsList, setMatchedWordsList] = useState<string[]>([]);
+  const recognitionRef = useRef<any>(null);
+
+  const word = words[idx] || {
+    id: 'fallback',
+    word_en: 'HELLO',
+    word_pt: 'Olá',
+    emoji: '👋',
+    phonetic: '(hé-lou)',
+  };
   const isLast = idx >= words.length - 1;
+  const dailyPhrase = useMemo(() => getDailyPhrase(word), [word]);
+
+  useEffect(() => {
+    setIsListening(false);
+    setSpokenText('');
+    setPronunciationPassed(false);
+    setFeedbackMsg(null);
+    setAttempts(0);
+    setMatchedWordsList([]);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {}
+    }
+  }, [idx, word.id]);
+
+  const renderHighlightedSentence = () => {
+    const tokens = dailyPhrase.en.split(/(\s+)/);
+    const cleanTargetWord = word.word_en.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    return tokens.map((token, index) => {
+      if (/^\s+$/.test(token)) return <span key={index}>{token}</span>;
+
+      const cleanToken = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const isLearnedWord = cleanToken === cleanTargetWord;
+      const wasSpokenRight = matchedWordsList.includes(cleanToken);
+
+      let styleClass = 'text-slate-800';
+      if (wasSpokenRight) {
+        styleClass = 'text-emerald-600 underline decoration-emerald-400 decoration-2';
+      } else if (isLearnedWord) {
+        styleClass = 'text-indigo-700 bg-indigo-100/90 px-2 py-0.5 rounded-lg border border-indigo-200';
+      }
+
+      return (
+        <span key={index} className={`font-black transition-colors ${styleClass}`}>
+          {token}
+        </span>
+      );
+    });
+  };
+
+  const handleStartMicrophone = () => {
+    const SpeechRecognitionAPI =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionAPI) {
+      setFeedbackMsg('Seu navegador não possui microfone integrado. Pronúncia validada!');
+      setPronunciationPassed(true);
+      playSuccessSound();
+      return;
+    }
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const recognition = new SpeechRecognitionAPI();
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 2;
+    recognitionRef.current = recognition;
+
+    setIsListening(true);
+    setFeedbackMsg('🎤 Ouvindo... Repita a frase em inglês!');
+
+    recognition.onresult = (event: any) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      setSpokenText(transcript);
+
+      const currentAttempt = attempts + 1;
+      setAttempts(currentAttempt);
+
+      const result = evaluateSpeechSimilarity(
+        transcript,
+        dailyPhrase.en,
+        word.word_en,
+        attempts
+      );
+
+      setMatchedWordsList(result.matchedWords);
+
+      if (result.passed) {
+        setPronunciationPassed(true);
+        setFeedbackMsg('🌟 Muito bem! Pronúncia aprovada!');
+        playSuccessSound();
+      } else {
+        playErrorSound();
+        setFeedbackMsg(
+          currentAttempt >= 2
+            ? 'Quase lá! Ouça o botão devagar (🐢) e tente falar mais uma vez.'
+            : 'Boa tentativa! Ouça a frase novamente e tente repetir bem claro.'
+        );
+      }
+    };
+
+    recognition.onerror = (event: any) => {
+      setIsListening(false);
+      const nextAttempt = attempts + 1;
+      setAttempts(nextAttempt);
+
+      if (event.error === 'not-allowed') {
+        setFeedbackMsg('⚠️ Permita o uso do microfone no navegador para treinar a fala.');
+      } else if (nextAttempt >= 3) {
+        setPronunciationPassed(true);
+        setFeedbackMsg('✔ Treino concluído! Pode avançar para a próxima.');
+        playSuccessSound();
+      } else {
+        setFeedbackMsg('Não consegui ouvir. Chegue mais perto do microfone e tente de novo!');
+      }
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    try {
+      recognition.start();
+    } catch (e) {
+      setIsListening(false);
+    }
+  };
 
   return (
-    <div className="text-center py-4 max-w-2xl mx-auto w-full">
-      <h3 className="text-2xl font-extrabold text-slate-800 mb-1">🔊 Flashcards & Pronúncia</h3>
-      <p className="text-slate-400 text-base mb-8">Toca para ouvir o áudio e repete bem alto!</p>
-
-      <div className="flex justify-center mb-6">
-        <WordVisual word={word} size="xl" />
+    <div className="text-center py-2 max-w-2xl mx-auto w-full">
+      <div className="flex items-center justify-between mb-3">
+        <span className="text-xs font-black uppercase tracking-wider bg-indigo-50 text-indigo-700 px-3 py-1 rounded-full">
+          Palavra {idx + 1} de {words.length}
+        </span>
+        <span className="text-xs font-bold text-slate-400">Ouça, leia e repita no microfone</span>
       </div>
-      <h2 className="text-5xl md:text-6xl font-black text-slate-800 tracking-wide mb-2">{word.word_en}</h2>
-      <p className="text-2xl text-indigo-600 font-bold mb-1">{word.word_pt}</p>
-      <p className="text-slate-400 font-medium text-base mb-8">{formatFriendlyPhonetic(word.phonetic)}</p>
 
-      <button
-        onClick={() => speakWord(word.word_en)}
-        className="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-full w-20 h-20 flex items-center justify-center shadow-lg mx-auto mb-8 transition-all cursor-pointer"
-      >
-        <Volume2 className="w-10 h-10" />
-      </button>
+      {/* BLOCO DA PALAVRA APRENDIDA */}
+      <div className="flex flex-col sm:flex-row items-center justify-center gap-4 bg-slate-50/80 border border-slate-100 rounded-3xl p-4 mb-5">
+        <WordVisual word={word} size="lg" />
+        <div className="text-center sm:text-left">
+          <div className="flex items-center justify-center sm:justify-start gap-2">
+            <h2 className="text-3xl md:text-4xl font-black text-slate-800 tracking-wide">
+              {word.word_en}
+            </h2>
+            <button
+              type="button"
+              onClick={() => speakWord(word.word_en)}
+              className="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-full w-10 h-10 flex items-center justify-center shadow-md transition-all cursor-pointer"
+              title="Ouvir palavra"
+            >
+              <Volume2 className="w-5 h-5" />
+            </button>
+          </div>
+          <p className="text-lg text-indigo-600 font-extrabold">{word.word_pt}</p>
+          <p className="text-slate-400 font-medium text-xs">{formatFriendlyPhonetic(word.phonetic)}</p>
+        </div>
+      </div>
 
+      {/* CARD DA FRASE DO DIA A DIA EM 3 LINHAS */}
+      <div className="bg-gradient-to-b from-indigo-50/80 to-sky-50/60 border-2 border-indigo-100 rounded-3xl p-5 md:p-6 mb-6 text-left shadow-xs">
+        <div className="flex items-center justify-between mb-3">
+          <span className="text-xs font-black text-indigo-700 uppercase tracking-wider flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4" /> Frase no dia a dia • Repita comigo:
+          </span>
+        </div>
+
+        {/* Linha 1: Inglês com palavra destacada */}
+        <div className="mb-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+            Inglês:
+          </span>
+          <p className="text-xl md:text-2xl leading-relaxed">
+            {renderHighlightedSentence()}
+          </p>
+        </div>
+
+        {/* Linha 2: Como se pronuncia */}
+        {dailyPhrase.phonetic && (
+          <div className="mb-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              Como se pronuncia:
+            </span>
+            <p className="text-sm md:text-base font-bold text-indigo-600 italic">
+              {dailyPhrase.phonetic}
+            </p>
+          </div>
+        )}
+
+        {/* Linha 3: Tradução em Português */}
+        <div className="mb-4">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+            Português:
+          </span>
+          <p className="text-base md:text-lg font-extrabold text-slate-700">
+            {dailyPhrase.pt}
+          </p>
+        </div>
+
+        {/* Botões de Áudio (Normal e Devagar) */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-indigo-100">
+          <button
+            type="button"
+            onClick={() => speakSentenceSlowOrNormal(dailyPhrase.en, 0.92)}
+            className="flex-1 min-w-[140px] bg-white hover:bg-indigo-600 text-indigo-700 hover:text-white border-2 border-indigo-200 font-extrabold py-2.5 px-4 rounded-2xl shadow-xs active:scale-95 transition-all inline-flex items-center justify-center gap-2 cursor-pointer text-sm"
+          >
+            <Volume2 className="w-5 h-5" />
+            Ouvir Frase
+          </button>
+
+          <button
+            type="button"
+            onClick={() => speakSentenceSlowOrNormal(dailyPhrase.en, 0.62)}
+            className="bg-white hover:bg-sky-600 text-sky-700 hover:text-white border-2 border-sky-200 font-extrabold py-2.5 px-4 rounded-2xl shadow-xs active:scale-95 transition-all inline-flex items-center justify-center gap-1.5 cursor-pointer text-sm"
+            title="Ouvir bem devagar"
+          >
+            <Turtle className="w-5 h-5" />
+            Devagar
+          </button>
+        </div>
+      </div>
+
+      {/* ÁREA DO MICROFONE (AVALIADOR DE PRONÚNCIA) */}
+      <div className="mb-6">
+        <button
+          type="button"
+          onClick={handleStartMicrophone}
+          className={`w-full sm:w-auto px-8 py-4 rounded-2xl font-black text-base shadow-lg transition-all inline-flex items-center justify-center gap-3 cursor-pointer ${
+            isListening
+              ? 'bg-rose-500 text-white animate-pulse scale-105'
+              : pronunciationPassed
+              ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+              : 'bg-amber-500 hover:bg-amber-600 text-white hover:scale-102 active:scale-95'
+          }`}
+        >
+          <Mic className="w-6 h-6" />
+          <span>
+            {isListening
+              ? 'Ouvindo você falar...'
+              : pronunciationPassed
+              ? 'Pronúncia Aprovada! (Falar de novo)'
+              : 'Repetir no Microfone'}
+          </span>
+        </button>
+
+        {feedbackMsg && (
+          <div
+            className={`mt-3 p-3 rounded-2xl text-sm font-extrabold border ${
+              pronunciationPassed
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}
+          >
+            <p>{feedbackMsg}</p>
+            {spokenText && (
+              <p className="text-xs font-semibold text-slate-500 mt-1">
+                O microfone entendeu: <span className="italic">"{spokenText}"</span>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* BOTÃO DE AVANÇAR (BLOQUEADO ATÉ COMPLETAR A PRONÚNCIA) */}
       <button
+        type="button"
+        disabled={!pronunciationPassed}
         onClick={() => (isLast ? onComplete() : setIdx((i) => i + 1))}
-        className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-10 py-4 rounded-2xl shadow-md active:scale-95 transition-all inline-flex items-center gap-2 cursor-pointer text-base"
+        className={`w-full sm:w-auto font-extrabold px-10 py-4 rounded-2xl shadow-md transition-all inline-flex items-center justify-center gap-2 text-base ${
+          pronunciationPassed
+            ? 'bg-indigo-600 hover:bg-indigo-700 text-white active:scale-95 cursor-pointer'
+            : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+        }`}
       >
-        <span>{isLast ? 'Concluir Passo 1' : 'Próxima Palavra'}</span>
-        <ChevronRight className="w-6 h-6" />
+        {!pronunciationPassed && <Lock className="w-5 h-5" />}
+        <span>
+          {!pronunciationPassed
+            ? 'Repita a frase no microfone para avançar'
+            : isLast
+            ? 'Concluir Passo 1'
+            : 'Próxima Palavra'}
+        </span>
+        {pronunciationPassed && <ChevronRight className="w-6 h-6" />}
       </button>
     </div>
   );
 }
 
+/* ==================== PASSOS 2 E 4 ==================== */
 function Step2Offline({ words, onComplete }: { words: Word[]; onComplete: () => void }) {
   const drawWords = words.slice(0, 3);
   return (
@@ -1637,7 +2045,7 @@ function Step4RealChallenge({ words, onShowPin }: { words: Word[]; onShowPin: ()
   );
 }
 
-/* ==================== CAÇA-PALAVRAS INTERATIVO CORRIGIDO ==================== */
+/* ==================== CAÇA-PALAVRAS INTERATIVO ==================== */
 function WordSearchBoard({
   targetWord,
   onWordFound,
