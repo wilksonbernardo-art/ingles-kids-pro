@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Map, Home, Award, LogOut, Sparkles } from 'lucide-react';
+import { Home, Award, LogOut, Sparkles, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import type { Profile, Module, LessonProgress } from '@/lib/supabase';
 import TopBar from '@/components/TopBar';
@@ -20,6 +20,9 @@ type View =
   | { name: 'lesson'; module: Module; lessonDay: number; progress: LessonProgress | null }
   | { name: 'missions' }
   | { name: 'playground' };
+
+// Opcional: adicione aqui o e-mail da sua conta admin caso queira garantia extra
+const ADMIN_EMAILS: string[] = [];
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -50,25 +53,48 @@ export default function App() {
     }
   }, []);
 
-  // Buscar perfil existente no banco
-  const fetchProfileForUser = useCallback(async (userId: string, userMeta?: any) => {
+  // Buscar perfil existente no banco (priorizando o usuário logado e o perfil admin)
+  const fetchProfileForUser = useCallback(async (userId: string) => {
     if (isFetchingProfile.current) return null;
     isFetchingProfile.current = true;
 
     try {
-      const { data } = await supabase
+      const { data: byUserId } = await supabase
         .from('profiles')
         .select('*')
-        .or(`id.eq.${userId},user_id.eq.${userId}`)
+        .eq('user_id', userId)
         .limit(1)
         .maybeSingle();
 
-      if (data) {
-        setActiveProfile(data as Profile);
-        return data as Profile;
+      if (byUserId) {
+        setActiveProfile(byUserId as Profile);
+        return byUserId as Profile;
       }
 
-      // Se não achou com esse id, busca o primeiro perfil que existir no banco
+      const { data: byId } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .limit(1)
+        .maybeSingle();
+
+      if (byId) {
+        setActiveProfile(byId as Profile);
+        return byId as Profile;
+      }
+
+      const { data: adminProfile } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('is_admin', true)
+        .limit(1)
+        .maybeSingle();
+
+      if (adminProfile) {
+        setActiveProfile(adminProfile as Profile);
+        return adminProfile as Profile;
+      }
+
       const { data: anyProfile } = await supabase
         .from('profiles')
         .select('*')
@@ -89,7 +115,7 @@ export default function App() {
 
   const loadUserProfile = useCallback(async () => {
     if (!session?.user?.id) return;
-    await fetchProfileForUser(session.user.id, session.user.user_metadata);
+    await fetchProfileForUser(session.user.id);
   }, [session, fetchProfileForUser]);
 
   // Inicialização rápida sem travar
@@ -104,7 +130,7 @@ export default function App() {
         setSession(curSession);
 
         if (curSession?.user) {
-          fetchProfileForUser(curSession.user.id, curSession.user.user_metadata);
+          fetchProfileForUser(curSession.user.id);
           loadModules();
         } else {
           loadModules();
@@ -125,7 +151,7 @@ export default function App() {
       setSession(newSession);
 
       if (newSession?.user) {
-        fetchProfileForUser(newSession.user.id, newSession.user.user_metadata);
+        fetchProfileForUser(newSession.user.id);
       } else {
         setActiveProfile(null);
       }
@@ -141,10 +167,9 @@ export default function App() {
   // Checagem de conclusão diária resiliente
   const checkTodayProgress = useCallback(async (profileId: string) => {
     const todayUtc = new Date().toISOString().split('T')[0];
-    const todayLocal = new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD local
+    const todayLocal = new Date().toLocaleDateString('en-CA');
 
     try {
-      // 1. Checa se já está registrado no localStorage para hoje
       const localKeys = Object.keys(localStorage);
       const isDailyLocal = localKeys.some((k) => {
         return (
@@ -159,7 +184,6 @@ export default function App() {
         return;
       }
 
-      // 2. Checa se alguma aula foi concluída hoje pelo cache de aulas
       const hasLessonDoneToday = localKeys.some((k) => {
         if (!k.startsWith('lesson_completed_at_')) return false;
         const val = localStorage.getItem(k) || '';
@@ -176,7 +200,6 @@ export default function App() {
       }
     } catch (e) {}
 
-    // 3. Consulta no Supabase sem erro de fuso
     try {
       const { data, error } = await supabase
         .from('lesson_progress')
@@ -255,10 +278,18 @@ export default function App() {
   const now = new Date();
   const dayOfWeek = now.getDay();
   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-  const isPlaygroundUnlocked = isWeekend || todayCompleted;
+  const sessionEmail = session?.user?.email?.toLowerCase() || '';
+  const isAdminEmail = ADMIN_EMAILS.map((e) => e.toLowerCase()).includes(sessionEmail);
+  const isAdmin = Boolean((currentProfile as any)?.is_admin) || isAdminEmail;
+  const isPlaygroundUnlocked = isAdmin || isWeekend || todayCompleted;
+
+  // Se for admin, envia todos os módulos destravados para qualquer componente filho
+  const accessibleModules = isAdmin
+    ? modules.map((m) => ({ ...m, is_locked: false }))
+    : modules;
 
   function handleSelectModule(m: Module) {
-    setView({ name: 'lessons', module: m });
+    setView({ name: 'lessons', module: isAdmin ? { ...m, is_locked: false } : m });
   }
 
   function handleStartLesson(lessonDay: number) {
@@ -267,7 +298,6 @@ export default function App() {
     }
   }
 
-  // Se estiver na tela de loading inicial
   if (loading) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-sky-100 via-indigo-50 to-rose-50 flex items-center justify-center p-4">
@@ -279,7 +309,6 @@ export default function App() {
     );
   }
 
-  // Não logado -> Tela de login
   if (!session) {
     return (
       <AuthModal
@@ -288,7 +317,7 @@ export default function App() {
           const { data: { session: newSession } } = await supabase.auth.getSession();
           if (newSession?.user) {
             setSession(newSession);
-            await fetchProfileForUser(newSession.user.id, newSession.user.user_metadata);
+            await fetchProfileForUser(newSession.user.id);
           }
           setLoading(false);
         }}
@@ -329,7 +358,11 @@ export default function App() {
                         <h3 className={`font-black text-lg ${isPlaygroundUnlocked ? 'text-white' : 'text-slate-700'}`}>
                           Parque de Jogos (Treino Livre)
                         </h3>
-                        {isWeekend ? (
+                        {isAdmin ? (
+                          <span className="bg-amber-300 text-amber-950 text-[10px] font-black uppercase px-2 py-0.5 rounded-full">
+                            Modo Admin
+                          </span>
+                        ) : isWeekend ? (
                           <span className="bg-amber-300 text-amber-900 text-[10px] font-black uppercase px-2 py-0.5 rounded-full">
                             Fim de Semana Livre
                           </span>
@@ -340,7 +373,9 @@ export default function App() {
                         ) : null}
                       </div>
                       <p className="text-xs font-semibold mt-0.5">
-                        {isWeekend
+                        {isAdmin
+                          ? 'Acesso total liberado para testes e administração.'
+                          : isWeekend
                           ? 'Acesso livre no fim de semana! Diverte-te com os joguinhos.'
                           : todayCompleted
                           ? 'Concluíste a lição de hoje! Joga à vontade.'
@@ -361,7 +396,11 @@ export default function App() {
                 </div>
               </div>
 
-              <ModuleTrail modules={modules} onSelectModule={handleSelectModule} />
+              <ModuleTrail
+                modules={accessibleModules}
+                isAdmin={isAdmin}
+                onSelectModule={handleSelectModule}
+              />
             </div>
 
             <div className="lg:col-span-4 w-full sticky top-4 space-y-3">
@@ -379,9 +418,17 @@ export default function App() {
                     </span>
                   </button>
                   <div>
-                    <h4 className="font-black text-slate-800 text-xs leading-tight">
-                      {currentProfile.name}
-                    </h4>
+                    <div className="flex items-center gap-1.5">
+                      <h4 className="font-black text-slate-800 text-xs leading-tight">
+                        {currentProfile.name}
+                      </h4>
+                      {isAdmin && (
+                        <span className="inline-flex items-center gap-0.5 bg-indigo-100 text-indigo-700 text-[9px] font-black uppercase px-1.5 py-0.5 rounded-md">
+                          <ShieldCheck className="w-2.5 h-2.5" />
+                          Admin
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[10px] font-bold text-slate-400">
                       ⭐ {currentProfile.stars} estrelas
                     </p>
@@ -406,6 +453,7 @@ export default function App() {
               <ModuleLessons
                 module={view.module}
                 profileId={currentProfile.id}
+                isAdmin={isAdmin}
                 onBack={() => setView({ name: 'trail' })}
                 onStartLesson={handleStartLesson}
               />
@@ -417,6 +465,7 @@ export default function App() {
                 lessonDay={view.lessonDay}
                 profileId={currentProfile.id}
                 profileName={currentProfile.name}
+                isAdmin={isAdmin}
                 existingProgress={view.progress}
                 onBack={() => setView({ name: 'lessons', module: view.module })}
                 onComplete={() => {
@@ -460,7 +509,6 @@ export default function App() {
                 : 'text-slate-400 hover:text-slate-600 font-bold'
             }`}
           >
-            <Map className="w-5 h-5" />
             <span className="text-[11px]">Módulos</span>
           </button>
 
