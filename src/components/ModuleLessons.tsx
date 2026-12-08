@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, CheckCircle2, Play, Calendar, Lock, Trophy, Award } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Play, Calendar, Lock, Trophy, Award, ShieldCheck } from 'lucide-react';
 import type { Module, LessonProgress } from '@/lib/supabase';
 import { supabase, LESSON_DAYS } from '@/lib/supabase';
 
 type ModuleLessonsProps = {
   module: Module;
   profileId: string;
+  isAdmin?: boolean;
   onBack: () => void;
   onStartLesson: (lessonDay: number) => void;
 };
@@ -21,13 +22,18 @@ function isSameDay(dateStr?: string | null): boolean {
   );
 }
 
-export default function ModuleLessons({ module, profileId, onBack, onStartLesson }: ModuleLessonsProps) {
+export default function ModuleLessons({
+  module,
+  profileId,
+  isAdmin = false,
+  onBack,
+  onStartLesson,
+}: ModuleLessonsProps) {
   const [progress, setProgress] = useState<LessonProgress[]>([]);
   const [loading, setLoading] = useState(true);
 
   const fetchProgress = useCallback(async () => {
     try {
-      // 1. Busca tanto por profile_id quanto por user_id
       const { data, error } = await supabase
         .from('lesson_progress')
         .select('*')
@@ -35,9 +41,8 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
         .eq('module_id', module.id)
         .order('lesson_day', { ascending: true });
 
-      let list: LessonProgress[] = (!error && data) ? (data as LessonProgress[]) : [];
+      let list: LessonProgress[] = !error && data ? (data as LessonProgress[]) : [];
 
-      // 2. Mescla com conclusões locais do localStorage para tolerância a falhas
       LESSON_DAYS.forEach((d) => {
         const localKey = `lesson_completed_${profileId}_${module.id}_${d.day}`;
         const localDateKey = `lesson_completed_at_${profileId}_${module.id}_${d.day}`;
@@ -85,41 +90,48 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
     );
   }
 
-  // Identifica o dia mais avançado que já foi concluído
   const maxCompletedDay = progress
     .filter((p) => p.status === 'completed')
     .reduce((max, p) => (p.lesson_day > max ? p.lesson_day : max), 0);
 
-  // Verifica se a última lição concluída foi feita especificamente HOJE
   const lastCompletedLesson = progress.find(
     (p) => p.lesson_day === maxCompletedDay && p.status === 'completed'
   );
   const completedToday = lastCompletedLesson ? isSameDay(lastCompletedLesson.completed_at) : false;
 
-  // Contagem das 5 aulas concluídas
   const completedDaysCount = progress.filter(
     (p) => p.lesson_day >= 1 && p.lesson_day <= 5 && p.status === 'completed'
   ).length;
-  const isWeeklyChallengeUnlocked = completedDaysCount === 5;
+
+  const isWeeklyChallengeUnlocked = isAdmin || completedDaysCount === 5;
 
   const challengeProgress = progress.find((p) => p.lesson_day === 6);
   const challengeDone = challengeProgress?.status === 'completed';
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-4">
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-6">
-        <button onClick={onBack} className="flex items-center gap-1 text-gray-500 hover:text-gray-700 font-bold text-sm cursor-pointer">
+      <div className="flex items-center justify-between gap-3 mb-6">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1 text-gray-500 hover:text-gray-700 font-bold text-sm cursor-pointer"
+        >
           <ArrowLeft className="w-5 h-5" />
           Módulos
         </button>
+
+        {isAdmin && (
+          <span className="inline-flex items-center gap-1 bg-indigo-100 text-indigo-700 text-xs font-black uppercase px-3 py-1 rounded-full">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            Modo Admin: Tudo Liberado
+          </span>
+        )}
       </div>
 
       <div className="text-center mb-6">
         <div className="text-5xl mb-2">{module.emoji || '🌟'}</div>
         <h2 className="text-2xl font-extrabold text-gray-800">{module.title_pt || module.title_en}</h2>
         <p className="text-gray-400 font-bold text-sm">{module.title_en}</p>
-        
+
         <div className="flex items-center justify-center gap-3 mt-3 flex-wrap">
           <div className="inline-flex items-center gap-2 bg-indigo-50 text-indigo-600 rounded-2xl px-4 py-2 text-sm font-bold">
             <Calendar className="w-4 h-4" />
@@ -128,7 +140,6 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
         </div>
       </div>
 
-      {/* Visão geral de progresso */}
       <div className="flex items-center justify-center gap-2 mb-6">
         {LESSON_DAYS.map((d) => {
           const dayProgress = progress.find((p) => p.lesson_day === d.day);
@@ -162,21 +173,25 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
         </div>
       </div>
 
-      {/* Aulas Regulares (1 a 5) */}
       <div className="space-y-3">
         {LESSON_DAYS.map((d) => {
           const dayProgress = progress.find((p) => p.lesson_day === d.day);
           const done = dayProgress?.status === 'completed';
           const inProgress = dayProgress?.status === 'in_progress';
 
-          // 1. A aula anterior precisa de estar concluída
-          const prevDayDone = d.day === 1 || progress.some((p) => p.lesson_day === d.day - 1 && p.status === 'completed');
-          
-          // 2. Só bloqueia por limite diário a lição imediatamente a seguir se a anterior foi terminada HOJE
-          const lockedByDailyLimit = !done && !inProgress && d.day > 1 && d.day === maxCompletedDay + 1 && completedToday;
+          const prevDayDone =
+            d.day === 1 ||
+            progress.some((p) => p.lesson_day === d.day - 1 && p.status === 'completed');
 
-          // Aula liberada
-          const isUnlocked = done || inProgress || (prevDayDone && !lockedByDailyLimit);
+          const lockedByDailyLimit =
+            !done &&
+            !inProgress &&
+            d.day > 1 &&
+            d.day === maxCompletedDay + 1 &&
+            completedToday;
+
+          const isUnlocked =
+            isAdmin || done || inProgress || (prevDayDone && !lockedByDailyLimit);
 
           return (
             <div
@@ -204,17 +219,26 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
                         : 'bg-slate-200 text-slate-400'
                     }`}
                   >
-                    {done ? <CheckCircle2 className="w-6 h-6" /> : !isUnlocked ? <Lock className="w-5 h-5" /> : d.day}
+                    {done ? (
+                      <CheckCircle2 className="w-6 h-6" />
+                    ) : !isUnlocked ? (
+                      <Lock className="w-5 h-5" />
+                    ) : (
+                      d.day
+                    )}
                   </div>
                   <div className="min-w-0">
                     <p className="font-bold text-gray-700">
-                      {d.label} <span className="text-gray-400 font-normal">({d.weekday})</span>
+                      {d.label}{' '}
+                      <span className="text-gray-400 font-normal">({d.weekday})</span>
                     </p>
                     <p className="text-xs text-gray-400">
                       {done
                         ? 'Aula Concluída'
                         : inProgress
                         ? `Em progresso • Passo ${dayProgress?.current_step || 1} de 4`
+                        : isAdmin && !prevDayDone
+                        ? 'Liberado via Modo Admin'
                         : !prevDayDone
                         ? `Conclua a Aula ${d.day - 1} primeiro`
                         : lockedByDailyLimit
@@ -249,7 +273,6 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
           );
         })}
 
-        {/* Card Destaque: Prova / Desafio Semanal */}
         <div
           className={`rounded-3xl border-2 p-5 shadow-sm mt-5 transition-all ${
             isWeeklyChallengeUnlocked
@@ -261,14 +284,18 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
             <div className="flex items-center gap-3.5 min-w-0">
               <div
                 className={`w-14 h-14 rounded-2xl flex items-center justify-center font-bold text-2xl shadow-md shrink-0 ${
-                  isWeeklyChallengeUnlocked ? 'bg-amber-500 text-white' : 'bg-slate-300 text-slate-500'
+                  isWeeklyChallengeUnlocked
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-slate-300 text-slate-500'
                 }`}
               >
                 <Trophy className="w-7 h-7" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <p className="font-black text-slate-800 text-base">Prova Avaliativa da Semana</p>
+                  <p className="font-black text-slate-800 text-base">
+                    Prova Avaliativa da Semana
+                  </p>
                   <span
                     className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
                       isWeeklyChallengeUnlocked
@@ -276,7 +303,11 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
                         : 'bg-slate-200 text-slate-600'
                     }`}
                   >
-                    {isWeeklyChallengeUnlocked ? 'Liberado!' : 'Bloqueado'}
+                    {isAdmin && completedDaysCount < 5
+                      ? 'Admin Livre'
+                      : isWeeklyChallengeUnlocked
+                      ? 'Liberado!'
+                      : 'Bloqueado'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 font-medium mt-0.5">
@@ -290,15 +321,19 @@ export default function ModuleLessons({ module, profileId, onBack, onStartLesson
             {isWeeklyChallengeUnlocked ? (
               <button
                 onClick={() => onStartLesson(6)}
-                disabled={challengeDone}
+                disabled={!isAdmin && challengeDone}
                 className={`flex items-center gap-2 rounded-2xl px-6 py-3.5 font-black text-sm shrink-0 transition-all ${
-                  challengeDone
+                  !isAdmin && challengeDone
                     ? 'bg-slate-300 text-slate-600 cursor-not-allowed'
                     : 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-lg hover:scale-105 active:scale-95 cursor-pointer'
                 }`}
               >
                 <Award className="w-4 h-4" />
-                {challengeDone ? 'Prova Realizada' : 'Fazer Prova'}
+                {challengeDone
+                  ? isAdmin
+                    ? 'Refazer Prova (Admin)'
+                    : 'Prova Realizada'
+                  : 'Fazer Prova'}
               </button>
             ) : (
               <div className="flex items-center gap-1.5 text-slate-400 font-bold text-xs bg-slate-200/80 px-4 py-2.5 rounded-2xl">
